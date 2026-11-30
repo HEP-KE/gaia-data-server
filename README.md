@@ -1,7 +1,7 @@
-# gaia-mcp-server
+# gaia-data-server
 
-[![CI](https://github.com/HEP-KE/gaia-mcp-server/actions/workflows/ci.yml/badge.svg)](https://github.com/HEP-KE/gaia-mcp-server/actions/workflows/ci.yml)
-`data` `cosmology` `HPC`  ·  part of the [HEP-KE MCP server library](https://hep-ke.github.io/hep-mcp-servers/)
+[![CI](https://github.com/HEP-KE/gaia-data-server/actions/workflows/ci.yml/badge.svg)](https://github.com/HEP-KE/gaia-data-server/actions/workflows/ci.yml)
+`data` `cosmology` `HPC`  ·  part of the [HEP-KE MCP server library](https://hep-ke.github.io/hep-servers/)
 
 An MCP server that gives an LLM agent the Gaia DR2 solar neighbourhood: the
 ESA archive query (or a bundled 100 pc snapshot), the Babusiaux et al. (2018)
@@ -11,7 +11,7 @@ Hyades, white dwarfs and the stellar luminosity function. These are measured
 Gaia DR2 data, not simulations. Built on numpy, matplotlib and astroquery; the
 multi-agent client in
 [`multiagent-client-demo`](https://github.com/HEP-KE/multiagent-client-demo)
-drives it (and its twin [`spectra-mcp-server`](https://github.com/HEP-KE/spectra-mcp-server)) unchanged.
+drives it (and its twin [`power-spectrum-server`](https://github.com/HEP-KE/power-spectrum-server)) unchanged.
 
 ## At a glance
 
@@ -179,7 +179,7 @@ tests/                            contract, science and live smoke tests
 ## Install and run
 
 ```bash
-git clone https://github.com/HEP-KE/gaia-mcp-server.git && cd gaia-mcp-server
+git clone https://github.com/HEP-KE/gaia-data-server.git && cd gaia-data-server
 uv sync                                  # creates this server's own .venv from uv.lock
 ./run_server.sh                          # stdio (what agent clients launch)
 ./run_server.sh --transport streamable-http --port 8002   # URL endpoint at http://127.0.0.1:8002/mcp
@@ -187,7 +187,7 @@ uv sync                                  # creates this server's own .venv from 
 
 The default HTTP port is now **8002** (`[tool.mcp-server].port`, library
 convention: spectra 8001, gaia 8002, cosmic 8003), so this server runs
-alongside `spectra-mcp-server`. Earlier docs used `--port 8001`; existing
+alongside `power-spectrum-server`. Earlier docs used `--port 8001`; existing
 deployments that pass `--port` explicitly are unaffected. Stop the server
 with **Ctrl+C** (Ctrl+Z only suspends it, leaving the port taken - if that
 happens, just start the server again: it detects a leftover `mcp_server`
@@ -204,11 +204,11 @@ each its own `.venv`.
 Claude Code (from the repo directory, `.mcp.json` is picked up automatically):
 
 ```bash
-claude mcp add gaia -- /path/to/gaia-mcp-server/run_server.sh
+claude mcp add gaia -- /path/to/gaia-data-server/run_server.sh
 ```
 
 Claude Desktop, Codex, ChatGPT, Antigravity and hep-genesis-agent: see
-[the library site](https://hep-ke.github.io/hep-mcp-servers/#connect);
+[the library site](https://hep-ke.github.io/hep-servers/#connect);
 [`docs/mcp-clients.md`](docs/mcp-clients.md) has per-client configs and
 hosting notes (tunnels, `MCP_PUBLIC=1`).
 
