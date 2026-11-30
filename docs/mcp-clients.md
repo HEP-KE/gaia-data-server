@@ -8,13 +8,15 @@ the point of the protocol.
 
 ## The two facts every config needs
 
-1. **stdio launch command**: `python -m mcp_server --transport stdio`, run so
+1. **stdio launch command**: `./run_server.sh` (uses this repo's own `.venv`,
+   created by `uv sync`), or `python -m mcp_server --transport stdio` run so
    that this repo is importable — either the working directory is the repo
    root, or `PYTHONPATH` points at it.
 2. **HTTP endpoint**: run `python -m mcp_server --transport streamable-http
-   --port 8001` in a terminal; clients connect to
-   `http://127.0.0.1:8001/mcp`. (Port 8001 by convention, so this server can
-   run alongside `spectra-mcp-server` on 8000.)
+   --port 8002` in a terminal; clients connect to
+   `http://127.0.0.1:8002/mcp`. (Port 8002 is this server's default - `[tool.mcp-server].port` - so it
+   can run alongside `power-spectrum-server` on 8001. Always pass `--port`
+   explicitly in deployment commands.)
 
 `python` must be an environment with this repo's dependencies. GUI apps do
 not inherit your shell, so configs below use the absolute interpreter path —
@@ -28,7 +30,7 @@ A project config (`.mcp.json`) is checked into this repo. Activate the env,
 
 ```bash
 claude mcp add gaia -- python -m mcp_server --transport stdio      # from this repo root
-claude mcp add --transport http gaia http://127.0.0.1:8001/mcp    # server already running
+claude mcp add --transport http gaia http://127.0.0.1:8002/mcp    # server already running
 ```
 
 ## Claude desktop app
@@ -41,7 +43,7 @@ Settings → Developer → Edit Config (`claude_desktop_config.json`):
     "gaia": {
       "command": "/ABS/PATH/TO/envs/spectra-tutorial/bin/python",
       "args": ["-m", "mcp_server", "--transport", "stdio"],
-      "env": { "PYTHONPATH": "/ABS/PATH/TO/gaia-mcp-server" }
+      "env": { "PYTHONPATH": "/ABS/PATH/TO/gaia-data-server" }
     }
   }
 }
@@ -55,7 +57,7 @@ Settings → Developer → Edit Config (`claude_desktop_config.json`):
 [mcp_servers.gaia]
 command = "/ABS/PATH/TO/envs/spectra-tutorial/bin/python"
 args = ["-m", "mcp_server", "--transport", "stdio"]
-env = { PYTHONPATH = "/ABS/PATH/TO/gaia-mcp-server" }
+env = { PYTHONPATH = "/ABS/PATH/TO/gaia-data-server" }
 ```
 
 ## Cursor (untested)
@@ -65,15 +67,15 @@ JSON shape as the Claude desktop config above.
 
 ## Running both tutorial servers at once
 
-[`spectra-mcp-server`](https://github.com/HEP-KE/spectra-mcp-server)
+[`power-spectrum-server`](https://github.com/HEP-KE/power-spectrum-server)
 coexists with this one; give each its own port:
 
 ```bash
-python -m mcp_server --transport streamable-http --port 8000
 python -m mcp_server --transport streamable-http --port 8001
+python -m mcp_server --transport streamable-http --port 8002
 ```
 
-(first command from `spectra-mcp-server/`, second from `gaia-mcp-server/`).
+(first command from `power-spectrum-server/`, second from `gaia-data-server/`).
 Two caveats: use **distinct ports** — the automatic port-clearing on
 startup kills any leftover `mcp_server` process holding the requested
 port — and don't `pip install -e` both repos into one environment (they
@@ -87,10 +89,10 @@ For stdio clients, just add both entries, each with its own `PYTHONPATH`:
   "mcpServers": {
     "spectra": { "command": "/ABS/.../bin/python",
                  "args": ["-m", "mcp_server", "--transport", "stdio"],
-                 "env": { "PYTHONPATH": "/ABS/PATH/TO/spectra-mcp-server" } },
+                 "env": { "PYTHONPATH": "/ABS/PATH/TO/power-spectrum-server" } },
     "gaia":    { "command": "/ABS/.../bin/python",
                  "args": ["-m", "mcp_server", "--transport", "stdio"],
-                 "env": { "PYTHONPATH": "/ABS/PATH/TO/gaia-mcp-server" } }
+                 "env": { "PYTHONPATH": "/ABS/PATH/TO/gaia-data-server" } }
   }
 }
 ```
@@ -112,8 +114,8 @@ public tunnel to your laptop running unattended.
 
 ```bash
 brew install cloudflared
-MCP_PUBLIC=1 python -m mcp_server --transport streamable-http --port 8001
-cloudflared tunnel --url http://127.0.0.1:8001
+MCP_PUBLIC=1 python -m mcp_server --transport streamable-http --port 8002
+cloudflared tunnel --url http://127.0.0.1:8002
 ```
 
 `cloudflared` prints a random `https://<name>.trycloudflare.com` URL; remote

@@ -1,13 +1,30 @@
-# gaia-mcp-server
+# gaia-data-server
 
-An MCP server that exposes science tools — the Gaia DR2 colour–magnitude
-diagram of the solar neighbourhood — to any LLM agent. Built on the same
-pattern as [`spectra-mcp-server`](https://github.com/HEP-KE/spectra-mcp-server);
-the multi-agent client in
+[![CI](https://github.com/HEP-KE/gaia-data-server/actions/workflows/ci.yml/badge.svg)](https://github.com/HEP-KE/gaia-data-server/actions/workflows/ci.yml)
+`data` `cosmology` `HPC`  ·  part of the [HEP-KE MCP server library](https://hep-ke.github.io/hep-servers/)
+
+An MCP server that gives an LLM agent the Gaia DR2 solar neighbourhood: the
+ESA archive query (or a bundled 100 pc snapshot), the Babusiaux et al. (2018)
+quality cuts, and the observational Hertzsprung-Russell diagram with its
+companions - distance shells, kinematics, variables, the infrared HRD, the
+Hyades, white dwarfs and the stellar luminosity function. These are measured
+Gaia DR2 data, not simulations. Built on numpy, matplotlib and astroquery; the
+multi-agent client in
 [`multiagent-client-demo`](https://github.com/HEP-KE/multiagent-client-demo)
-drives either server unchanged.
+drives it (and its twin [`power-spectrum-server`](https://github.com/HEP-KE/power-spectrum-server)) unchanged.
 
-## The science
+## At a glance
+
+| | |
+|---|---|
+| Category | data |
+| Domain | cosmology (Galactic astronomy: Gaia DR2) |
+| HPC dispatch | yes (IRI + Globus via hep-genesis): the live archive query |
+| Skill prefix | `gaia` (`list_gaia_skills`, `load_gaia_skill`; datasets: `list_gaia_datasets`, `describe_gaia_dataset`) |
+| Default port | `8002` (streamable-http) |
+| Hosted endpoint | `https://gaia.77-42-88-84.sslip.io/mcp` (tutorial sessions) |
+
+## Data
 
 Gaia's central achievement is a trigonometric distance scale for over a
 billion stars. Distances turn an observed colour–magnitude diagram into a
@@ -19,49 +36,14 @@ with the paper's own quality selection. The main sequence, the binary
 sequence, the red clump, and the white dwarf sequence are all identifiable in
 the result.
 
-## The one idea this repo teaches
+| dataset | products (data kind) | access |
+|---|---|---|
+| `gaia_dr2_100pc` | catalog: per-star astrometry, photometry, quality columns, 2MASS J/Ks; summary statistic: luminosity function; published result: the 212,728 Fig. 5c count (comparison only) | bundled, `data/gaia_dr2_100pc.csv.gz` (~33 MB, 439,019 rows, fetched August 2026) |
+| `gaia_dr2_archive` | catalog: the same columns for any parallax floor 1-1000 mas; summary statistic: its luminosity function | remote query, ESA Gaia archive TAP (asynchronous; ~13 min for 100 pc) |
 
-> **The science code stays in usual Python. The MCP wrapper only publishes it.**
-
-- `tools/` is an ordinary science package. It never imports MCP.
-- `mcp_server/` is a ~70-line generic wrapper. It reads one line of config from
-  `pyproject.toml`, imports the science package, and registers every function
-  listed in its `__all__` as an MCP tool.
-
-```toml
-[tool.mcp-server]
-tool_modules = ["tools"]
-```
-
-## Layout
-
-```
-data/gaia_dr2_100pc.csv.gz        bundled snapshot of the 100 pc query (offline fallback)
-tools/
-  gaia.py                         ADQL query, bundled loader, Babusiaux+ 2018 quality cuts
-  cmd_tools.py                    the 4 tool functions + ArtifactResult contract
-  __init__.py                     __all__ — ONLY these names become tools
-mcp_server/                       generic drop-in wrapper (FastMCP)
-notebooks/01_manual_pipeline.ipynb  a walkthrough: data → cuts → HRD → tools → server
-tests/test_tools.py               tools tested as plain Python, no MCP or network needed
-```
-
-## Tools
-
-| tool | what it does |
-|---|---|
-| `fetch_gaia_sample(output_dir, ...)` | ADQL query of `gaiadr2.gaia_source` (parallax ≥ 10 mas, SNR > 10); falls back to the bundled snapshot offline |
-| `apply_quality_filters(input_file, output_dir, ...)` | the Babusiaux+ 2018 photometric + astrometric cuts, with per-filter counts and justifications |
-| `compute_absolute_magnitudes(input_file, output_dir)` | M_G = G + 5 log₁₀(ϖ/mas) − 10 |
-| `plot_cmd(input_file, output_dir, ...)` | log-density HRD, axes matched to the published Fig. 5c |
-| `compare_distance_shells(input_file, output_dir, ...)` | side-by-side HRDs within 25/50/100 pc — the full published Fig. 5 |
-| `plot_kinematics_cmd(input_file, output_dir, ...)` | velocity-sliced HRDs + mean-v_T map (Fig. 7) |
-| `plot_variable_stars_cmd(input_file, output_dir)` | DR2-flagged variables on the HRD (Fig. 15) |
-| `plot_infrared_cmd(input_file, output_dir)` | the 2MASS infrared HRD (Fig. 6) |
-| `plot_sky_map(input_file, output_dir)` | the sample in galactic coordinates — Hyades + scanning-law holes |
-| `plot_hyades(input_file, output_dir)` | pull the Hyades out of the field by parallax + proper motion (Sect. 4) |
-| `plot_white_dwarfs(input_file, output_dir)` | zoom on the white dwarf sequence and its H/He bifurcation (Fig. 13) |
-| `plot_luminosity_function(input_file, output_dir)` | the stellar census: M_G histogram, 25 pc vs 100 pc completeness, the Sun's rank |
+`tools/registry.py` is the single source of truth (units, conventions,
+citations); `describe_gaia_dataset` returns it. Every tool declares its data
+kind (`catalog` or `summary_statistic`) in `metadata["data_kind"]`.
 
 ### The query
 
@@ -124,42 +106,113 @@ Two conventions worth copying into any science MCP server:
   blended sources crossing the diagram. DR2 predates the RUWE column; the
   unit-weight-error cut used here is its published precursor.
 
-## Install
+## Tools
 
-```bash
-conda create -n gaia-tutorial python=3.12 -y
-conda activate gaia-tutorial
-pip install -e ".[dev]"
-pytest
+| tool | what it does |
+|---|---|
+| `list_gaia_skills` / `load_gaia_skill` | server-side skills (also served as MCP prompts) |
+| `list_gaia_datasets` / `describe_gaia_dataset` | the dataset registry: products by data kind, access, units, citation |
+| `fetch_gaia_sample(output_dir, ...)` | ADQL query of `gaiadr2.gaia_source` (default parallax ≥ 10 mas = 100 pc, SNR > 10; up to 1000 mas for tiny nearby samples); falls back to the bundled snapshot offline |
+| `apply_gaia_quality_filters(input_file, output_dir, ...)` | the Babusiaux+ 2018 photometric + astrometric cuts, with per-filter counts and justifications |
+| `compute_gaia_absolute_magnitudes(input_file, output_dir)` | M_G = G + 5 log₁₀(ϖ/mas) − 10 |
+| `plot_gaia_cmd(input_file, output_dir, ...)` | HRD (log density, or points for < 5000 stars), axes matched to the published Fig. 5c |
+| `compare_distance_shells(input_file, output_dir, ...)` | side-by-side HRDs within 25/50/100 pc — the full published Fig. 5 |
+| `plot_kinematics_cmd(input_file, output_dir, ...)` | velocity-sliced HRDs + mean-v_T map (Fig. 7) |
+| `plot_variable_stars_cmd(input_file, output_dir)` | DR2-flagged variables on the HRD (Fig. 15) |
+| `plot_infrared_cmd(input_file, output_dir)` | the 2MASS infrared HRD (Fig. 6) |
+| `plot_gaia_sky_map(input_file, output_dir)` | the sample in galactic coordinates — Hyades + scanning-law holes |
+| `plot_hyades(input_file, output_dir)` | pull the Hyades out of the field by parallax + proper motion (Sect. 4) |
+| `plot_white_dwarfs(input_file, output_dir)` | zoom on the white dwarf sequence and its H/He bifurcation (Fig. 13) |
+| `plot_gaia_luminosity_function(input_file, output_dir)` | the stellar census: M_G histogram, R/4 vs R completeness (25 vs 100 pc by default), the Sun's rank |
+
+| `set_dispatch` / `get_dispatch` / `auth_status` | server-side HPC dispatch of the heavy tool (`fetch_gaia_sample`) |
+| `export_dispatch_pack` | hand the HPC kernels to the client's hep-genesis harness (hosted mode) |
+
+`plot_gaia_luminosity_function` also writes the binned counts as a CSV (the
+summary statistic). Every plot tool takes `save_pdf=true` for a vector PDF next to the PNG.
+Figures use matplotlib's built-in STIX mathtext (no TeX install needed on
+the server), a colourblind-safe palette, and draw small samples as points
+rather than a sparse density map. Titles and messages state the actual
+sample radius; the published 212,728-star comparison is only quoted for
+the 100 pc sample.
+
+**Renamed (Oct 2026)** to avoid collisions with other MCP servers' generic
+tool names — update any saved prompts/skills, and redeploy hosted servers:
+`apply_quality_filters` → `apply_gaia_quality_filters`,
+`compute_absolute_magnitudes` → `compute_gaia_absolute_magnitudes`,
+`plot_cmd` → `plot_gaia_cmd`, `plot_sky_map` → `plot_gaia_sky_map`,
+`plot_luminosity_function` → `plot_gaia_luminosity_function`.
+`set_dispatch` / `get_dispatch` / `auth_status` keep their names (a
+cross-server convention the hep-genesis client matches by name).
+
+The science code
+in `tools/` stays plain Python (it never imports MCP); the generic
+`mcp_server/` wrapper registers every name in `tools.__all__` (see
+`[tool.mcp-server]` in `pyproject.toml`).
+
+```
+data/gaia_dr2_100pc.csv.gz        bundled snapshot of the 100 pc query (offline fallback)
+tools/
+  gaia.py                         ADQL query, bundled loader, Babusiaux+ 2018 quality cuts
+  cmd_tools.py                    the 12 science tool functions
+  kernels.py                      HPC dispatch kernel (archive query -> CSV in the job dir)
+  registry.py                     dataset registry (DATASETS)
+  plotting.py                     shared publication figure style (no LaTeX needed)
+  common.py                       ArtifactResult, ok(), data_kind() (HEP-KE standard)
+  meta/                           list/load skills, list/describe datasets (generic)
+  __init__.py                     __all__ - ONLY these names become tools; DISPATCH_KERNELS
+skills/                           server-side recipes (also MCP prompts)
+mcp_server/                       generic wrapper (FastMCP) + INSTRUCTIONS.md + dispatch.py
+notebooks/01_manual_pipeline.ipynb  a walkthrough: data -> cuts -> HRD -> tools -> server
+tests/                            contract, science and live smoke tests
 ```
 
-Already have the `spectra-tutorial` env from the other server? You can reuse
-it: `pip install astroquery`, then always launch this server (and pytest)
-**from this repo's root directory** — both tutorial servers export packages
-named `tools` and `mcp_server`, so don't `pip install -e` both into one env;
-running from the repo root makes the local packages win.
+## Skills
 
-## Run the server
+| skill | use it to |
+|---|---|
+| `gaia-tour` | a guided first run: every tool once on the bundled 100 pc sample, with headline numbers |
+| `reproduce-babusiaux-hrd` | reproduce Fig. 5c (212,728 stars) cut by cut, then vary radius and cuts |
+| `solar-neighbourhood-populations` | kinematics, Hyades, white dwarfs, variables, infrared HRD, luminosity function |
+| `hpc-dispatch-handoff` | run the archive-query kernel on Polaris / Perlmutter via IRI |
 
-**Streamable HTTP** — the server is a visible process with a URL:
+## Install and run
 
 ```bash
-python -m mcp_server --transport streamable-http --port 8001
+git clone https://github.com/HEP-KE/gaia-data-server.git && cd gaia-data-server
+uv sync                                  # creates this server's own .venv from uv.lock
+./run_server.sh                          # stdio (what agent clients launch)
+./run_server.sh --transport streamable-http --port 8002   # URL endpoint at http://127.0.0.1:8002/mcp
 ```
 
-Clients connect to `http://127.0.0.1:8001/mcp`. Port 8001 by convention, so
-this server can run **alongside** `spectra-mcp-server` on 8000 — one agent
-can then use both (see `docs/mcp-clients.md`, and notebook
-`05_multi_server.ipynb` in the client repo). Stop the server with
-**Ctrl+C** (Ctrl+Z only suspends it, leaving the port taken — if that
+The default HTTP port is now **8002** (`[tool.mcp-server].port`, library
+convention: spectra 8001, gaia 8002, cosmic 8003), so this server runs
+alongside `power-spectrum-server`. Earlier docs used `--port 8001`; existing
+deployments that pass `--port` explicitly are unaffected. Stop the server
+with **Ctrl+C** (Ctrl+Z only suspends it, leaving the port taken - if that
 happens, just start the server again: it detects a leftover `mcp_server`
 holding the port and clears it automatically).
 
-To use this server from Claude Code, the Claude desktop app, Codex, Cursor,
-or any other MCP client, see [`docs/mcp-clients.md`](docs/mcp-clients.md) —
-a checked-in `.mcp.json` already wires it into Claude Code.
+Without uv: `pip install -e ".[dev]"` into a Python >= 3.11 environment and
+run `python -m mcp_server --transport streamable-http --port 8002` from the
+repo root. Both tutorial servers export packages named `tools` and
+`mcp_server`, so don't `pip install -e` both into one environment - uv gives
+each its own `.venv`.
 
-## Try the hosted instance — no install needed
+## Connect a client
+
+Claude Code (from the repo directory, `.mcp.json` is picked up automatically):
+
+```bash
+claude mcp add gaia -- /path/to/gaia-data-server/run_server.sh
+```
+
+Claude Desktop, Codex, ChatGPT, Antigravity and hep-genesis-agent: see
+[the library site](https://hep-ke.github.io/hep-servers/#connect);
+[`docs/mcp-clients.md`](docs/mcp-clients.md) has per-client configs and
+hosting notes (tunnels, `MCP_PUBLIC=1`).
+
+### Try the hosted instance - no install needed
 
 A live copy of this server (and its spectra twin) is running for tutorial
 sessions:
@@ -169,21 +222,22 @@ sessions:
 | gaia | `https://gaia.77-42-88-84.sslip.io/mcp` |
 | spectra | `https://spectra.77-42-88-84.sslip.io/mcp` |
 
-Connect from any MCP client, for example:
-
 ```bash
 claude mcp add --transport http gaia https://gaia.77-42-88-84.sslip.io/mcp
 ```
 
-(Claude desktop app: Settings → Connectors → Add custom connector → paste
+(Claude desktop app: Settings -> Connectors -> Add custom connector -> paste
 the endpoint. Cursor: a `"url"` entry in `mcp.json`.)
 
-Ask the agent to save files under `/srv/artifacts/<your-name>` — that is the
-server's disk — then browse your figures at
+Ask the agent to save files under `/srv/artifacts/<your-name>` - that is the
+server's disk - then browse your figures at
 <https://files.77-42-88-84.sslip.io/>. This is a small demo box: be gentle,
-and expect it to be rebuilt or offline outside tutorial sessions.
+and expect it to be rebuilt or offline outside tutorial sessions. Hosted
+deployments set `MCP_OUTPUT_ROOT` (every `output_dir` is remapped under it),
+`MCP_ARTIFACT_URL` (results carry browsable URLs) and `MCP_PUBLIC=1`, and
+should always launch with an explicit `--port`.
 
-## Start with the notebook
+### Start with the notebook
 
 `notebooks/01_manual_pipeline.ipynb` builds everything up in order: the
 query, the quality cuts one at a time (with star counts), the HRD, the same
@@ -198,3 +252,58 @@ kinematics, the variability flag, and a server-side 2MASS cross-match, and
 from it the velocity-sliced HRDs of the paper's Fig. 7, the mean-$v_T$ map,
 the variable stars of Fig. 15, the infrared HRD of Fig. 6, and the 100 pc
 sky map with the Hyades standing out.
+
+## Run on HPC
+
+The live archive query (`fetch_gaia_sample`, a full-table scan) can run on
+DOE facilities through the [hep-genesis](https://github.com/HEP-KE/hep-genesis-agent)
+IRI dispatch engine. Local execution is the default and needs none of this;
+see the `hpc-dispatch-handoff` skill.
+
+| kernel (`DISPATCH_KERNELS`) | function | pip_deps | duration hint |
+|---|---|---|---|
+| `fetch_gaia_sample` | `kernels.fetch_gaia_sample` (writes `gaia_sample.csv` in the job dir) | numpy, astroquery | 1800 s |
+
+- **Client-side (hosted servers, recommended):** `export_dispatch_pack`
+  returns the `tools/` package and the kernel manifest; the client's
+  hep-genesis harness, which owns tokens, project and workdir, submits it
+  (`run_pack_kernel`). This server holds no credentials.
+- **Server-side (your own machine):** `pip install -e <hep-genesis-agent>/backend[iri]`
+  into this server's `.venv`, then `auth_status` and `set_dispatch("polaris")`
+  (or `"perlmutter"`): `fetch_gaia_sample` (archive mode) runs on a compute
+  node and the sample CSV is fetched back into `output_dir`, so every
+  downstream tool works unchanged. `set_dispatch("local")` switches back;
+  `source="bundled"` always runs locally.
+
+## Development and tests
+
+```bash
+uv sync --extra dev
+uv run ruff check .
+uv run pytest -m "not network and not slow"   # contract + science tests (what CI runs)
+uv run pytest -m network                       # tests that query the live Gaia archive
+uv run python tests/smoke_server.py            # live stdio server: lists tools and prompts
+```
+
+The science tests use a synthetic sample plus the bundled snapshot (which
+must reproduce the 212,728-star count). The generic files (`mcp_server/`,
+`tools/meta/`, `tests/test_contract.py`, `tests/smoke_server.py`, CI) come
+from the HEP-KE MCP server standard; do not edit them per server.
+
+## Limitations
+
+- Gaia DR2 only (not DR3/EDR3); the bundled snapshot covers parallax >= 10
+  mas and parallax_over_error > 10 - looser cuts need the live archive.
+- Distances are 1/parallax (valid only at parallax SNR > 10); no extinction
+  correction (negligible within 100 pc).
+- The live archive query is slow (~13 min for 100 pc) and depends on the ESA
+  service being up; `source="auto"` falls back to the snapshot.
+- Population selections (Hyades box, white-dwarf line, velocity slices) are
+  the paper's simple cuts, not membership probabilities.
+
+## Citation and license
+
+Gaia Collaboration, Babusiaux et al. 2018, A&A 616, A10
+([arXiv:1804.09378](https://arxiv.org/abs/1804.09378)); Gaia Collaboration,
+Brown et al. 2018, A&A 616, A1 (Gaia DR2). This work has made use of data from
+the ESA mission Gaia, processed by the Gaia DPAC. MIT license (see `LICENSE`).
