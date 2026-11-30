@@ -5,9 +5,9 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "gaia-mcp-server"
 version = "0.1.0"
-description = "MCP server exposing Gaia DR2 colour-magnitude diagram tools for the HEP-KE tutorial."
+description = "MCP server for the Gaia DR2 solar neighbourhood: archive query (or bundled 100 pc snapshot), Babusiaux+18 quality cuts, HR diagrams, kinematics, Hyades, white dwarfs and the stellar luminosity function."
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.11"
 dependencies = [
     "mcp[cli]>=1.27,<2",
     "pydantic>=2,<3",
@@ -17,10 +17,21 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest", "anyio", "ruff"]
+# hpc = ["hep-genesis[iri]"]  # server-side dispatch: pip install -e <hep-genesis-agent>/backend[iri]
 
 [tool.mcp-server]
-tool_modules = ["tools", "mcp_server.dispatch"]
+name = "Gaia MCP Server"
+skill_prefix = "gaia"
+port = 8002
+hpc = true
+tags = ["data", "cosmology"]
+instructions_file = "mcp_server/INSTRUCTIONS.md"
+tool_modules = [
+    "tools.meta",
+    "tools",
+    "mcp_server.dispatch",
+]
 
 [tool.setuptools.packages.find]
 where = ["."]
@@ -29,3 +40,15 @@ include = ["mcp_server*", "tools*"]
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+markers = [
+    "network: needs internet (deselect with -m 'not network')",
+    "slow: takes more than ~30 s (deselect with -m 'not slow')",
+]
+
+[tool.ruff]
+line-length = 120
+extend-exclude = ["notebooks"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B"]
+ignore = ["E501", "B008"]

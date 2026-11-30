@@ -1,9 +1,10 @@
-from pathlib import Path
 """Tools tested as plain Python — no MCP, no network, no bundled data needed.
 
 A small synthetic sample stands in for the Gaia archive: one clean star plus
 one row that violates each quality filter, so every cut is exercised.
 """
+
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -304,3 +305,108 @@ def test_different_cuts_do_not_overwrite(sample_csv, tmp_path):
     assert Path(strict.files[0]).exists() and Path(loose.files[0]).exists()
     again = apply_gaia_quality_filters(sample_csv, str(tmp_path))
     assert again.files[0] == strict.files[0]  # identical call -> same name
+
+
+# ---------- standardization: data kinds, luminosity-function table, HPC kernel ----------
+
+def test_luminosity_function_writes_binned_counts(population_csv, tmp_path):
+    result = plot_gaia_luminosity_function(population_csv, str(tmp_path))
+    assert result.metadata["data_kind"] == "summary_statistic"
+    csv = [f for f in result.files if f.endswith(".csv")]
+    assert len(csv) == 1
+    table = np.genfromtxt(csv[0], delimiter=",", names=True)
+    assert table["n_stars"].sum() == result.metadata["n_stars"]
+    assert np.allclose(table["abs_g_hi"] - table["abs_g_lo"], 0.5)
+    assert np.array_equal(table["n_stars_inner_x64"], 64 * table["n_stars_inner"])
+
+
+def test_luminosity_function_bundled_headline(tmp_path):
+    """93% of the 100 pc stars are fainter than the Sun; every star is binned."""
+    if not gaia.BUNDLED_FILE.exists():
+        pytest.skip("bundled snapshot not present")
+    raw = fetch_gaia_sample(str(tmp_path), source="bundled")
+    clean = apply_gaia_quality_filters(raw.files[0], str(tmp_path))
+    lf = plot_gaia_luminosity_function(clean.files[0], str(tmp_path))
+    assert lf.metadata["fraction_fainter_than_sun"] == pytest.approx(0.927, abs=0.002)
+    table = np.genfromtxt(lf.files[-1], delimiter=",", names=True)
+    assert table["n_stars"].sum() == gaia.PUBLISHED_100PC_COUNT
+    assert table["abs_g_lo"][np.argmax(table["n_stars"])] > 9.0   # M dwarfs dominate
+
+
+def test_every_tool_declares_a_data_kind():
+    import tools
+    for name in tools.__all__:
+        assert getattr(tools, name).data_kind in ("catalog", "summary_statistic"), name
+
+
+def test_dispatch_manifest_points_at_kernel():
+    import tools
+    from tools import kernels
+    spec = tools.DISPATCH_KERNELS["fetch_gaia_sample"]
+    assert spec["function"] == "kernels.fetch_gaia_sample"
+    assert callable(kernels.fetch_gaia_sample)
+    assert tools.fetch_gaia_sample.weight == "heavy"
+
+
+def test_kernel_imports_as_top_level_module(monkeypatch):
+    """On a compute node the staged tools/ dir is the import root."""
+    import importlib
+    import sys
+    tools_dir = str(Path(gaia.__file__).parent)
+    monkeypatch.syspath_prepend(tools_dir)
+    for mod in ("kernels", "gaia"):
+        monkeypatch.delitem(sys.modules, mod, raising=False)
+    mod = importlib.import_module("kernels")
+    assert mod.gaia.__name__ == "gaia"
+    assert "gaiadr2.gaia_source" in mod.gaia.build_adql(10.0, 10.0)
+
+
+def test_kernel_writes_csv_in_cwd(monkeypatch, tmp_path):
+    """Kernel contract offline: archive query stubbed with a small table."""
+    from tools import kernels
+    monkeypatch.setattr(gaia, "query_archive", lambda plx, snr: make_sample())
+    monkeypatch.chdir(tmp_path)
+    out = kernels.fetch_gaia_sample(min_parallax_mas=20.0, min_parallax_snr=10.0)
+    assert out["n_rows"] == 5 and out["file"] == "gaia_sample.csv"
+    assert "parallax >= 20.0" in out["adql"]
+    data = gaia.load_sample_csv(str(tmp_path / "gaia_sample.csv"))
+    assert list(data.dtype.names) == gaia.COLUMNS
+
+
+def test_fetch_routes_through_run_kernel_when_remote(monkeypatch, tmp_path):
+    """With a remote site set, fetch_gaia_sample hands the kernel to run_kernel
+    and moves the fetched CSV into output_dir."""
+    import mcp_server.dispatch as dispatch
+    from tools import kernels
+
+    calls = {}
+
+    def fake_run_kernel(function, args, pip_deps=None, duration=600, **kw):
+        calls.update(function=function, args=args, pip_deps=pip_deps, duration=duration)
+        job = tmp_path / "job"
+        job.mkdir()
+        monkeypatch.setattr(gaia, "query_archive", lambda plx, snr: make_sample())
+        monkeypatch.chdir(job)
+        res = kernels.fetch_gaia_sample(**args)
+        return {"status": "success", "result": res, "host": "nid0001",
+                "artifact_files": [str(job / "gaia_sample.csv")]}
+
+    monkeypatch.setattr(dispatch, "remote_site", lambda: "perlmutter")
+    monkeypatch.setattr(dispatch, "run_kernel", fake_run_kernel)
+    result = fetch_gaia_sample(str(tmp_path / "out"), min_parallax_mas=20.0, source="archive")
+    assert calls["function"] == "kernels.fetch_gaia_sample"
+    assert calls["pip_deps"] == ["numpy", "astroquery"] and calls["duration"] == 1800
+    assert result.metadata["computed_on"] == "nid0001" and result.metadata["n_rows"] == 5
+    assert Path(result.files[0]).parent == (tmp_path / "out").resolve()
+
+
+@pytest.mark.network
+@pytest.mark.slow
+def test_kernel_live_archive_tiny_sphere(tmp_path, monkeypatch):
+    """Live ESA archive: the 5 pc sphere (parallax >= 200 mas) is a small query."""
+    from tools import kernels
+    monkeypatch.chdir(tmp_path)
+    out = kernels.fetch_gaia_sample(min_parallax_mas=200.0, min_parallax_snr=10.0)
+    assert out["n_rows"] > 100   # bundled snapshot: 792 rows (many spurious DR2 parallaxes)
+    data = gaia.load_sample_csv(str(tmp_path / out["file"]))
+    assert np.all(data["parallax"] >= 200.0)

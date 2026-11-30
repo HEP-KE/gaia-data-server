@@ -15,12 +15,13 @@ Fig. 5c — the Hertzsprung-Russell diagram of the 212,728 stars within 100 pc.
 """
 
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
 import numpy as np
-from pydantic import BaseModel, Field, validate_call
+from pydantic import Field, validate_call
 
 from . import gaia
+from .common import ArtifactResult, data_kind
 from .plotting import (ABS_G, BP_RP, FIELD_GREY, MUTED, PALETTE, density,
                        empty_note, sample_radius_pc, save, shared_norm, style,
                        use_density, wrap)
@@ -35,15 +36,6 @@ def _radius_text(radius_pc) -> str:
 def _is_published_sample(radius_pc) -> bool:
     """The Babusiaux et al. Fig. 5c count only applies to the 100 pc sample."""
     return radius_pc is not None and 99.0 <= radius_pc <= 101.0
-
-
-class ArtifactResult(BaseModel):
-    """Uniform result contract returned by every tool."""
-
-    status: Literal["success"]
-    files: list[str]
-    message: str
-    metadata: dict[str, Any]
 
 
 def _outdir(output_dir: str) -> Path:
@@ -76,6 +68,7 @@ def _abs_g(data) -> "np.ndarray":
     return data["phot_g_mean_mag"] + 5 * np.log10(data["parallax"]) - 10
 
 
+@data_kind("catalog")
 @validate_call
 def fetch_gaia_sample(
     output_dir: Annotated[str, Field(min_length=1)],
@@ -111,13 +104,16 @@ def fetch_gaia_sample(
     """
     from mcp_server.dispatch import remote_site, run_kernel  # lazy: server-only
 
+    from . import DISPATCH_KERNELS
+
     site = remote_site()
     if site and source != "bundled":
+        spec = DISPATCH_KERNELS["fetch_gaia_sample"]
         result = run_kernel(
-            "gaia.fetch_sample_to_csv",
+            spec["function"],
             {"min_parallax_mas": min_parallax_mas, "min_parallax_snr": min_parallax_snr},
-            pip_deps=["astroquery"],
-            duration=900,
+            pip_deps=spec["pip_deps"],
+            duration=spec["duration_hint_s"],
         )
         fetched = [f for f in result.get("artifact_files", [])
                    if f.endswith("gaia_sample.csv")]
@@ -176,12 +172,14 @@ def fetch_gaia_sample(
         metadata={
             "n_rows": len(data),
             "source": used,
+            "computed_on": "local",
             "adql": gaia.build_adql(min_parallax_mas, min_parallax_snr),
             "columns": list(gaia.COLUMNS),
         },
     )
 
 
+@data_kind("catalog")
 @validate_call
 def apply_gaia_quality_filters(
     input_file: Annotated[str, Field(min_length=1)],
@@ -253,6 +251,7 @@ def apply_gaia_quality_filters(
                           message=message, metadata=metadata)
 
 
+@data_kind("catalog")
 @validate_call
 def compute_gaia_absolute_magnitudes(
     input_file: Annotated[str, Field(min_length=1)],
@@ -309,6 +308,7 @@ def compute_gaia_absolute_magnitudes(
 
 
 
+@data_kind("catalog")
 @validate_call
 def plot_gaia_cmd(
     input_file: Annotated[str, Field(min_length=1)],
@@ -377,11 +377,12 @@ def plot_gaia_cmd(
                           metadata=metadata)
 
 
+@data_kind("catalog")
 @validate_call
 def compare_distance_shells(
     input_file: Annotated[str, Field(min_length=1)],
     output_dir: Annotated[str, Field(min_length=1)],
-    distances_pc: Annotated[list[float], Field(min_length=2, max_length=4)] = [25.0, 50.0, 100.0],
+    distances_pc: Annotated[list[float], Field(min_length=2, max_length=4)] = [25.0, 50.0, 100.0],  # noqa: B006 - pydantic copies defaults
     save_pdf: Annotated[bool, SAVE_PDF] = False,
 ) -> ArtifactResult:
     """Draw side-by-side Gaia DR2 HRDs for nested distance shells (full Fig. 5).
@@ -424,7 +425,7 @@ def compare_distance_shells(
                                  figsize=(3.4 * len(distances) + 0.8, 5.4),
                                  sharex=True, sharey=True, layout="constrained")
         image = None
-        for ax, d_pc, shell in zip(np.atleast_1d(axes), distances, shells):
+        for ax, d_pc, shell in zip(np.atleast_1d(axes), distances, shells, strict=True):
             abs_g = _abs_g(shell)
             im = density(ax, shell["bp_rp"], abs_g, x_range=(-1, 5),
                          y_range=(-5, 17), bins=250, as_density=as_density,
@@ -460,6 +461,7 @@ def compare_distance_shells(
     )
 
 
+@data_kind("catalog")
 @validate_call
 def plot_kinematics_cmd(
     input_file: Annotated[str, Field(min_length=1)],
@@ -508,7 +510,7 @@ def plot_kinematics_cmd(
         fig, axes = plt.subplots(1, 3, figsize=(11.5, 5.4), sharex=True,
                                  sharey=True, layout="constrained")
         image = None
-        for ax, (cut, population, sel) in zip(axes, slices):
+        for ax, (cut, population, sel) in zip(axes, slices, strict=True):
             im = density(ax, color[sel], abs_g[sel], x_range=(-1, 5),
                          y_range=(-5, 17), bins=200, as_density=as_density,
                          norm=norm)
@@ -567,6 +569,7 @@ def _field_with_highlight(ax, data_color, data_mag, hl_color, hl_mag, label,
                label=label, zorder=3)
 
 
+@data_kind("catalog")
 @validate_call
 def plot_variable_stars_cmd(
     input_file: Annotated[str, Field(min_length=1)],
@@ -614,6 +617,7 @@ def plot_variable_stars_cmd(
     )
 
 
+@data_kind("catalog")
 @validate_call
 def plot_infrared_cmd(
     input_file: Annotated[str, Field(min_length=1)],
@@ -667,6 +671,7 @@ def plot_infrared_cmd(
     )
 
 
+@data_kind("catalog")
 @validate_call
 def plot_gaia_sky_map(
     input_file: Annotated[str, Field(min_length=1)],
@@ -722,6 +727,7 @@ def plot_gaia_sky_map(
     )
 
 
+@data_kind("catalog")
 @validate_call
 def plot_hyades(
     input_file: Annotated[str, Field(min_length=1)],
@@ -804,6 +810,7 @@ def plot_hyades(
     )
 
 
+@data_kind("catalog")
 @validate_call
 def plot_white_dwarfs(
     input_file: Annotated[str, Field(min_length=1)],
@@ -860,6 +867,7 @@ def plot_white_dwarfs(
     )
 
 
+@data_kind("summary_statistic")
 @validate_call
 def plot_gaia_luminosity_function(
     input_file: Annotated[str, Field(min_length=1)],
@@ -881,7 +889,9 @@ def plot_gaia_luminosity_function(
 
     Args:
         input_file: CSV from fetch_gaia_sample or apply_gaia_quality_filters.
-        output_dir: Directory where the PNG is written.
+        output_dir: Directory where the PNG and the binned-count CSV
+            (abs_g_lo, abs_g_hi, n_stars, n_stars_inner, n_stars_inner_x64;
+            0.5 mag bins from M_G = -4 to 17.5) are written.
     """
     SUN_ABS_G = 4.67
 
@@ -914,6 +924,15 @@ def plot_gaia_luminosity_function(
         ax.legend(loc="upper left")
         files = save(fig, _artifact(output_dir, "gaia_luminosity_function", ".png", f=input_file),
                      save_pdf)
+
+    # The summary statistic itself, as a table next to the figure.
+    counts, _ = np.histogram(abs_g, bins=bins)
+    inner_counts, _ = np.histogram(abs_g[near], bins=bins)
+    csv_path = _artifact(output_dir, "gaia_luminosity_function", ".csv", f=input_file)
+    np.savetxt(csv_path, np.column_stack([bins[:-1], bins[1:], counts, inner_counts, 64.0 * inner_counts]),
+               delimiter=",", header="abs_g_lo,abs_g_hi,n_stars,n_stars_inner,n_stars_inner_x64",
+               comments="", fmt=["%.2f", "%.2f", "%d", "%d", "%.0f"])
+    files = list(files) + [str(csv_path)]
 
     fainter = float(np.mean(abs_g > SUN_ABS_G)) if len(data) else float("nan")
     completeness = (
