@@ -1,6 +1,6 @@
 ---
 name: hpc-dispatch-handoff
-description: Run this server's heavy kernel (kernels.fetch_gaia_sample - the full Gaia DR2 archive query with 2MASS cross-match) on ALCF Polaris or NERSC Perlmutter through the hep-genesis IRI engine - client-side pack export (hosted) or server-side set_dispatch (own machine)
+description: Run this server's heavy kernel (kernels.fetch_gaia_sample - the full Gaia DR4 (default) or DR2 archive query with 2MASS cross-match) on ALCF Polaris or NERSC Perlmutter through the hep-genesis IRI engine - client-side pack export (hosted) or server-side set_dispatch (own machine)
 ---
 
 # HPC dispatch handoff
@@ -42,6 +42,8 @@ Plotting and filtering stay local: they take seconds on the 100 pc sample.
    `source="archive"` or `"auto"` now runs the query as one facility job and
    moves the CSV into `output_dir`; `metadata["computed_on"]` reports the
    host. `source="bundled"` always runs locally. `set_dispatch("local")` to
-   undo.
+   undo. The node needs Gaia archive credentials in its own environment
+   (GAIA_ARCHIVE_USER etc., see the README): anonymous archive jobs stop
+   after ~1 min, and credentials never travel in the kernel arguments.
 3. Never blind-retry a failed dispatch: surface the error. A walltime
    rejection may be resubmitted ONCE with a shorter duration.

@@ -5,7 +5,7 @@ description: Stellar populations of the Gaia 100 pc sample - thin disc vs halo k
 
 # Populations of the solar neighbourhood
 
-Start from the CLEAN sample: `fetch_gaia_sample(output_dir, source="bundled")`
+Start from the CLEAN sample: `fetch_gaia_sample(output_dir, source="bundled", data_release="dr2")`
 -> `apply_gaia_quality_filters(input_file, output_dir)`. All tools below take
 that CSV as `input_file` (the 3-column CMD table lacks the columns they need
 and is rejected with a clear error).
@@ -41,4 +41,4 @@ G-limited). Headline: ~93% of neighbours are fainter than the Sun (M_G = 4.67).
 
 ## Report
 Counts per population, the PNG/CSV paths, and the physical reading of each
-figure. Say explicitly that these are measured Gaia DR2 data, not simulations.
+figure. Say explicitly that these are measured Gaia data (name the release: DR2 for the bundled sample), not simulations. For DR4, fetch with `source="archive"` (default `data_release="dr4"`); the counts quoted here are DR2 numbers.

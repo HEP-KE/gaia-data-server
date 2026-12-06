@@ -10,7 +10,8 @@ Reference: Gaia Collaboration, Babusiaux et al. 2018, A&A 616, A10
 
 ## 1. Sample
 `fetch_gaia_sample(output_dir, min_parallax_mas=10, min_parallax_snr=10,
-source="auto")`. Prefer `"bundled"` when offline or in a hurry (identical
+source="auto", data_release="dr2")` - the paper is DR2, and the server's
+default release is now DR4. Prefer `"bundled"` when offline or in a hurry (identical
 result for these cuts; looser cuts than 10 mas / SNR 10 need the live
 archive). Quote `metadata["adql"]`: no `SELECT TOP` - a truncated result is
 not a random sample.
@@ -36,6 +37,11 @@ output_dir, save_pdf=true)`. Axes match the paper (BP-RP -1..5, M_G 17..-5).
   for the full Fig. 5.
 - Raising `min_parallax_snr` preferentially removes faint red stars: say the
   sample is biased, not just smaller.
+- Same diagram from Gaia DR4: `fetch_gaia_sample(output_dir, source="archive")`
+  (default `data_release="dr4"`; needs a Gaia archive account on the server).
+  The astrometric cut becomes RUWE < 1.4, the count is NOT 212,728, and the
+  excess-factor envelope is the DR2 calibration - report
+  `removed_by_each_filter_alone` for both releases side by side.
 
 ## Pitfalls to state in the report
 d = 1/parallax is only safe because parallax SNR > 10; no extinction

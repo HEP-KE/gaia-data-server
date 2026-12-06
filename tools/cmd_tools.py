@@ -3,15 +3,18 @@
 Plain Python functions — no MCP imports. The type hints, Field constraints,
 and docstrings below become the MCP tool schema that agents see.
 
-These are MEASUREMENTS from the Gaia DR2 catalogue (ESA archive), not
-simulation or emulator output. Data flows between tools as CSV file paths:
+These are MEASUREMENTS from the Gaia catalogue (ESA archive; DR4 by
+default, DR2 for the published reproduction), not simulation or emulator
+output. Data flows between tools as CSV file paths:
 fetch_gaia_sample writes the raw sample, apply_gaia_quality_filters cleans
 it, compute_gaia_absolute_magnitudes turns it into a CMD table,
 plot_gaia_cmd draws it. Only small numbers (row counts, file
 paths) ever pass through the LLM context.
 
 Target figure: Gaia Collaboration, Babusiaux et al. (2018), A&A 616, A10,
-Fig. 5c — the Hertzsprung-Russell diagram of the 212,728 stars within 100 pc.
+Fig. 5c — the Hertzsprung-Russell diagram of the 212,728 DR2 stars within
+100 pc. Every sample CSV carries a gaia_dr column (4 or 2), so downstream
+tools know which release (and which cuts and labels) they are handling.
 """
 
 from pathlib import Path
@@ -29,13 +32,13 @@ from .plotting import (ABS_G, BP_RP, FIELD_GREY, MUTED, PALETTE, density,
 SAVE_PDF = Field(description="Also write a vector PDF next to the PNG (for manuscripts).")
 
 
-def _radius_text(radius_pc) -> str:
-    return f"d < {radius_pc:g} pc" if radius_pc else "Gaia DR2 sample"
+def _radius_text(radius_pc, release: str = "DR2") -> str:
+    return f"d < {radius_pc:g} pc" if radius_pc else f"Gaia {release} sample"
 
 
-def _is_published_sample(radius_pc) -> bool:
-    """The Babusiaux et al. Fig. 5c count only applies to the 100 pc sample."""
-    return radius_pc is not None and 99.0 <= radius_pc <= 101.0
+def _is_published_sample(radius_pc, release: str = "DR2") -> bool:
+    """The Babusiaux et al. Fig. 5c count only applies to the DR2 100 pc sample."""
+    return release == "DR2" and radius_pc is not None and 99.0 <= radius_pc <= 101.0
 
 
 def _outdir(output_dir: str) -> Path:
@@ -75,8 +78,9 @@ def fetch_gaia_sample(
     min_parallax_mas: Annotated[float, Field(ge=1.0, le=1000.0, description="Parallax floor in mas = 1000 / (sample radius in pc): 10 -> 100 pc (default, the published sample), 100 -> 10 pc, 200 -> 5 pc. The nearest star (Proxima Cen) is 768 mas.")] = 10.0,
     min_parallax_snr: Annotated[float, Field(ge=0.0, le=100.0)] = 10.0,
     source: Literal["auto", "archive", "bundled"] = "auto",
+    data_release: Literal["dr4", "dr2"] = "dr4",
 ) -> ArtifactResult:
-    """Fetch a Gaia DR2 solar-neighbourhood star sample (measured astrometry
+    """Fetch a Gaia solar-neighbourhood star sample (measured astrometry
     and photometry from the ESA archive) and write it to a CSV.
 
     Use this tool first. The default cuts select the 100 pc sample of
@@ -84,19 +88,27 @@ def fetch_gaia_sample(
     and parallax_over_error > 10 (distance good to ~10%, which is what makes
     d = 1/parallax a safe estimator here). The query downloads ALL matching
     rows — no TOP truncation, which would NOT be a random subsample.
+    Gaia DR4 (2026) is the default; pass data_release="dr2" to reproduce the
+    published 212,728-star DR2 diagram or to work offline.
 
     Args:
         output_dir: Directory where the CSV is written.
         min_parallax_mas: Parallax floor in mas; 10 mas = a 100 pc sphere,
-            100 mas = 10 pc, 200 mas = 5 pc. DR2 contains many spurious
-            high-parallax sources, so small nearby samples shrink a lot under
-            apply_gaia_quality_filters — that is expected.
+            100 mas = 10 pc, 200 mas = 5 pc. Both releases contain many
+            spurious high-parallax sources, so small nearby samples shrink a
+            lot under apply_gaia_quality_filters — that is expected.
         min_parallax_snr: Minimum parallax/parallax_error. Raising it gives
             better distances but preferentially removes faint red stars —
             a biased, not just smaller, sample.
-        source: "archive" queries the ESA Gaia archive live (needs network,
-            ~1-2 min); "bundled" uses the snapshot shipped in data/;
-            "auto" tries the archive and falls back to the snapshot.
+        source: "archive" queries the ESA Gaia archive live (needs network
+            and, for any full-table scan, a Gaia archive account configured
+            on the server: anonymous jobs stop after ~1 min); "bundled" uses
+            the DR2 snapshot shipped in data/; "auto" tries the archive and,
+            for DR2 only, falls back to the snapshot (a DR4 request never
+            silently becomes DR2).
+        data_release: "dr4" (default, gaiadr4.gaia_source; 2MASS via the
+            DR3 cross-match) or "dr2" (gaiadr2.gaia_source, the release of
+            Babusiaux et al. 2018 and of the bundled snapshot).
 
     When dispatch is set to an HPC site (set_dispatch tool), the archive
     query runs on a facility compute node and the CSV is fetched back here;
@@ -106,12 +118,17 @@ def fetch_gaia_sample(
 
     from . import DISPATCH_KERNELS
 
+    if source == "bundled" and data_release != "dr2":
+        raise ValueError('The bundled snapshot is Gaia DR2: pass data_release="dr2" '
+                         'with source="bundled", or use source="archive" for DR4.')
+    label = gaia.RELEASES[data_release]["label"]
     site = remote_site()
     if site and source != "bundled":
         spec = DISPATCH_KERNELS["fetch_gaia_sample"]
         result = run_kernel(
             spec["function"],
-            {"min_parallax_mas": min_parallax_mas, "min_parallax_snr": min_parallax_snr},
+            {"min_parallax_mas": min_parallax_mas, "min_parallax_snr": min_parallax_snr,
+             "data_release": data_release},
             pip_deps=spec["pip_deps"],
             duration=spec["duration_hint_s"],
         )
@@ -125,55 +142,59 @@ def fetch_gaia_sample(
             )
         import shutil
 
-        csv_path = _artifact(output_dir, "gaia_sample", ".csv", plx=min_parallax_mas, snr=min_parallax_snr, source=source)
+        csv_path = _artifact(output_dir, "gaia_sample", ".csv", plx=min_parallax_mas, snr=min_parallax_snr, source=source, dr=data_release)
         shutil.move(fetched[0], csv_path)
         n_rows = int(result["result"]["n_rows"])
         return ArtifactResult(
             status="success",
             files=[str(csv_path)],
             message=(
-                f"Fetched {n_rows:,} Gaia DR2 sources with parallax >= "
+                f"Fetched {n_rows:,} Gaia {label} sources with parallax >= "
                 f"{min_parallax_mas:g} mas and parallax SNR > {min_parallax_snr:g} "
                 f"from the archive, computed on {result.get('host', site)}."
             ),
             metadata={
                 "n_rows": n_rows,
                 "source": "archive",
+                "data_release": data_release,
                 "computed_on": result.get("host", site),
-                "adql": gaia.build_adql(min_parallax_mas, min_parallax_snr),
+                "adql": gaia.build_adql(min_parallax_mas, min_parallax_snr, data_release),
                 "columns": list(gaia.COLUMNS),
             },
         )
 
     used, note = source, ""
-    if source == "archive":
-        data = gaia.query_archive(min_parallax_mas, min_parallax_snr)
+    if source == "archive" or (source == "auto" and data_release != "dr2"):
+        # DR4 has no snapshot: an archive failure is reported, not papered over
+        data = gaia.query_archive(min_parallax_mas, min_parallax_snr, data_release)
+        used = "archive"
     elif source == "bundled":
         data = gaia.load_bundled(min_parallax_mas, min_parallax_snr)
     else:
         try:
-            data = gaia.query_archive(min_parallax_mas, min_parallax_snr)
+            data = gaia.query_archive(min_parallax_mas, min_parallax_snr, data_release)
             used = "archive"
         except Exception as exc:  # archive down, offline, astroquery missing
             data = gaia.load_bundled(min_parallax_mas, min_parallax_snr)
             used = "bundled"
             note = f" (archive unavailable: {type(exc).__name__}; used bundled snapshot)"
 
-    csv_path = _artifact(output_dir, "gaia_sample", ".csv", plx=min_parallax_mas, snr=min_parallax_snr, source=source)
+    csv_path = _artifact(output_dir, "gaia_sample", ".csv", plx=min_parallax_mas, snr=min_parallax_snr, source=source, dr=data_release)
     gaia.write_sample_csv(data, csv_path)
     return ArtifactResult(
         status="success",
         files=[str(csv_path)],
         message=(
-            f"Fetched {len(data):,} Gaia DR2 sources with parallax >= "
+            f"Fetched {len(data):,} Gaia {label} sources with parallax >= "
             f"{min_parallax_mas:g} mas and parallax SNR > {min_parallax_snr:g} "
             f"from the {'archive' if used == 'archive' else 'bundled snapshot'}{note}."
         ),
         metadata={
             "n_rows": len(data),
             "source": used,
+            "data_release": data_release,
             "computed_on": "local",
-            "adql": gaia.build_adql(min_parallax_mas, min_parallax_snr),
+            "adql": gaia.build_adql(min_parallax_mas, min_parallax_snr, data_release),
             "columns": list(gaia.COLUMNS),
         },
     )
@@ -189,16 +210,19 @@ def apply_gaia_quality_filters(
     apply_excess_factor_cut: bool = True,
     apply_astrometry_cut: bool = True,
 ) -> ArtifactResult:
-    """Apply the Babusiaux et al. (2018) Gaia DR2 quality cuts to a star sample CSV.
+    """Apply the Babusiaux et al. (2018) Gaia quality cuts to a star sample CSV.
 
     Gaia-specific photometric/astrometric cuts (flux SNR, BP/RP excess
-    factor, unit-weight error) — not a generic data filter.
+    factor, unit-weight error or RUWE) — not a generic data filter.
 
-    Use this tool after fetch_gaia_sample. The defaults reproduce the
-    published selection (their Sect. 2.1); with them, the 100 pc sample
-    yields the paper's 212,728 stars. The returned metadata reports how many
-    stars each filter removes on its own, plus a one-line justification for
-    each — quote these when explaining your selection.
+    Use this tool after fetch_gaia_sample. On a DR2 sample the defaults
+    reproduce the published selection (their Sect. 2.1); with them, the DR2
+    100 pc sample yields the paper's 212,728 stars. On a DR4 sample the
+    astrometric cut is RUWE < 1.4 instead (the DR2 unit-weight-error formula
+    was calibrated on DR2), so the count differs from the paper. The
+    returned metadata reports how many stars each filter removes on its
+    own, plus a one-line justification for each — quote these when
+    explaining your selection.
 
     Args:
         input_file: CSV written by fetch_gaia_sample.
@@ -207,19 +231,23 @@ def apply_gaia_quality_filters(
         min_phot_bprp_snr: BP and RP flux SNR floor (paper: 20).
         apply_excess_factor_cut: Remove blended/contaminated BP-RP photometry
             via the photometric excess factor (paper: on).
-        apply_astrometry_cut: Remove poor astrometric solutions via
-            visibility periods and the unit weight error, the DR2-era
-            precursor of RUWE (paper: on).
+        apply_astrometry_cut: Remove poor astrometric solutions (paper: on):
+            DR2 via visibility periods and the unit weight error, the DR2-era
+            precursor of RUWE; DR4 via RUWE < 1.4.
     """
     data = gaia.load_sample_csv(input_file)
     n_input = len(data)
+    release = gaia.release_label(data)
 
     masks = {"phot_g_snr": gaia._g_snr(data, min_phot_g_snr),
              "phot_bprp_snr": gaia._bprp_snr(data, min_phot_bprp_snr)}
     if apply_excess_factor_cut:
         masks["excess_factor"] = gaia._excess_factor(data)
     if apply_astrometry_cut:
-        masks["astrometry"] = gaia._astrometry(data)
+        if release == "DR4":
+            masks["ruwe"] = gaia._ruwe(data)
+        else:
+            masks["astrometry"] = gaia._astrometry(data)
 
     combined = np.ones(n_input, dtype=bool)
     removed_alone = {}
@@ -232,20 +260,24 @@ def apply_gaia_quality_filters(
 
     csv_path = _artifact(output_dir, "gaia_sample_clean", ".csv", f=input_file, g=min_phot_g_snr, bprp=min_phot_bprp_snr, excess=apply_excess_factor_cut, astrometry=apply_astrometry_cut)
     gaia.write_sample_csv(clean, csv_path)
-    message = f"Quality filters kept {len(clean):,} of {n_input:,} stars"
-    if _is_published_sample(radius):
+    message = f"Quality filters kept {len(clean):,} of {n_input:,} Gaia {release} stars"
+    if _is_published_sample(radius, release):
         message += f" (published 100 pc count: {gaia.PUBLISHED_100PC_COUNT:,})."
     else:
-        message += (f" ({_radius_text(radius)}; the published 212,728 count "
-                    "applies only to the default 100 pc sample).")
+        message += (f" ({_radius_text(radius, release)}; the published 212,728 count "
+                    "applies only to the DR2 100 pc sample).")
+    justifications = {k: gaia.JUSTIFICATIONS[k] for k in masks}
+    if release == "DR4" and "excess_factor" in justifications:
+        justifications["excess_factor"] += gaia.EXCESS_DR4_NOTE
     metadata = {
         "n_input": n_input,
         "n_output": len(clean),
+        "data_release": release.lower(),
         "sample_radius_pc": radius,
         "removed_by_each_filter_alone": removed_alone,
-        "justifications": {k: gaia.JUSTIFICATIONS[k] for k in masks},
+        "justifications": justifications,
     }
-    if _is_published_sample(radius):
+    if _is_published_sample(radius, release):
         metadata["published_count_fig5c"] = gaia.PUBLISHED_100PC_COUNT
     return ArtifactResult(status="success", files=[str(csv_path)],
                           message=message, metadata=metadata)
@@ -260,8 +292,8 @@ def compute_gaia_absolute_magnitudes(
     """Convert apparent G magnitudes to absolute using inverted parallaxes.
 
     Use this tool after apply_gaia_quality_filters. It computes
-    M_G = G + 5 log10(parallax/mas) - 10 for Gaia DR2 stars and writes a
-    CMD table (columns: bp_rp, abs_g_mag, parallax). Inverting the parallax is only a safe distance
+    M_G = G + 5 log10(parallax/mas) - 10 for Gaia stars and writes a
+    CMD table (columns: bp_rp, abs_g_mag, parallax, gaia_dr). Inverting the parallax is only a safe distance
     estimator because this sample requires parallax SNR > 10: for noisy or
     negative parallaxes 1/parallax is biased or meaningless, and one should
     infer distances properly (e.g. Bailer-Jones et al. 2018). No extinction
@@ -276,17 +308,19 @@ def compute_gaia_absolute_magnitudes(
     valid = (data["parallax"] > 0) & ~np.isnan(data["bp_rp"])
     n_dropped = int(n_input - valid.sum())
     data = data[valid]
+    release_number = 4 if gaia.release_label(data) == "DR4" else 2
 
     abs_g = data["phot_g_mean_mag"] + 5 * np.log10(data["parallax"]) - 10
 
     csv_path = _artifact(output_dir, "gaia_cmd", ".csv", f=input_file)
     np.savetxt(
         csv_path,
-        np.column_stack([data["bp_rp"], abs_g, data["parallax"]]),
+        np.column_stack([data["bp_rp"], abs_g, data["parallax"],
+                         np.full(len(data), release_number)]),
         delimiter=",",
-        header="bp_rp,abs_g_mag,parallax",
+        header="bp_rp,abs_g_mag,parallax,gaia_dr",
         comments="",
-        fmt="%.6f",
+        fmt=["%.6f", "%.6f", "%.6f", "%d"],
     )
     return ArtifactResult(
         status="success",
@@ -321,7 +355,7 @@ def plot_gaia_cmd(
     title: Annotated[str | None, Field(description="Optional title; default states the sample radius and star count.")] = None,
     save_pdf: Annotated[bool, SAVE_PDF] = False,
 ) -> ArtifactResult:
-    """Draw the Gaia DR2 colour-magnitude diagram (observational HRD).
+    """Draw the Gaia colour-magnitude diagram (observational HRD).
 
     Use this tool last, on the CSV written by compute_gaia_absolute_magnitudes.
     Large samples are drawn as a log-scaled 2D density of M_G vs BP-RP;
@@ -347,6 +381,7 @@ def plot_gaia_cmd(
     radius = (sample_radius_pc(cmd["parallax"])
               if "parallax" in (cmd.dtype.names or ()) else None)
     n_shown = int((np.isfinite(color) & np.isfinite(abs_g)).sum())
+    release = gaia.release_label(cmd)
 
     with style() as plt:
         fig, ax = plt.subplots(figsize=(5.6, 6.6), layout="constrained")
@@ -355,22 +390,23 @@ def plot_gaia_cmd(
         empty_note(ax, n_shown)
         ax.set_xlabel(BP_RP)
         ax.set_ylabel(ABS_G)
-        ax.set_title(wrap(title or f"Gaia DR2 HRD, {_radius_text(radius)}: "
+        ax.set_title(wrap(title or f"Gaia {release} HRD, {_radius_text(radius, release)}: "
                          f"{n_shown:,} stars", 48), loc="left")
         if image is not None:
             fig.colorbar(image, ax=ax, label="stars per bin", pad=0.02)
         files = save(fig, _artifact(output_dir, "gaia_cmd_hrd", ".png", f=input_file, c=(color_min, color_max), m=(mag_bright, mag_faint), n=n_bins, t=title), save_pdf)
 
-    message = f"Plotted the CMD of {n_shown:,} stars ({_radius_text(radius)})"
+    message = f"Plotted the CMD of {n_shown:,} Gaia {release} stars ({_radius_text(radius, release)})"
     metadata = {
         "n_stars": n_shown,
+        "data_release": release.lower(),
         "sample_radius_pc": radius,
         "mode": "density" if image is not None else "points",
         "axes": {"bp_rp": [color_min, color_max],
                  "abs_g_mag": [mag_faint, mag_bright]},
         "reference": "Babusiaux et al. 2018, A&A 616, A10, Fig. 5c",
     }
-    if _is_published_sample(radius) or radius is None:
+    if _is_published_sample(radius, release) or (radius is None and release == "DR2"):
         message += f"; published Fig. 5c 100 pc count: {gaia.PUBLISHED_100PC_COUNT:,}"
         metadata["published_count_fig5c"] = gaia.PUBLISHED_100PC_COUNT
     return ArtifactResult(status="success", files=files, message=message + ".",
@@ -385,7 +421,7 @@ def compare_distance_shells(
     distances_pc: Annotated[list[float], Field(min_length=2, max_length=4)] = [25.0, 50.0, 100.0],  # noqa: B006 - pydantic copies defaults
     save_pdf: Annotated[bool, SAVE_PDF] = False,
 ) -> ArtifactResult:
-    """Draw side-by-side Gaia DR2 HRDs for nested distance shells (full Fig. 5).
+    """Draw side-by-side Gaia HRDs for nested distance shells (full Fig. 5).
 
     Use this tool on the CSV written by apply_gaia_quality_filters (it needs
     the parallax column, so NOT the compute_gaia_absolute_magnitudes output). The
@@ -471,7 +507,7 @@ def plot_kinematics_cmd(
     halo_min_km_s: Annotated[float, Field(gt=0)] = 200.0,
     save_pdf: Annotated[bool, SAVE_PDF] = False,
 ) -> ArtifactResult:
-    """Slice the Gaia DR2 HRD by tangential velocity (the paper's Fig. 7).
+    """Slice the Gaia HRD by tangential velocity (the paper's Fig. 7).
 
     Use this tool on the CSV from apply_gaia_quality_filters. The tangential
     velocity v_T = 4.74 * pm[mas/yr] / parallax[mas] km/s needs only Gaia
@@ -576,13 +612,14 @@ def plot_variable_stars_cmd(
     output_dir: Annotated[str, Field(min_length=1)],
     save_pdf: Annotated[bool, SAVE_PDF] = False,
 ) -> ArtifactResult:
-    """Highlight Gaia DR2's flagged variable stars on the HRD (the paper's Fig. 15).
+    """Highlight Gaia's flagged variable stars on the HRD (the paper's Fig. 15).
 
     Use this tool on the CSV from apply_gaia_quality_filters. Within 100 pc the
     flagged variables are almost entirely flaring and spotted M dwarfs on
     the lower main sequence; the bright pulsators that fill this figure in
     the all-sky sample (Cepheids, RR Lyrae) have no representatives this
-    close to the Sun.
+    close to the Sun. Only phot_variable_flag = VARIABLE counts (DR4's
+    POSSIBLE does not).
 
     Args:
         input_file: CSV from fetch_gaia_sample or apply_gaia_quality_filters
@@ -601,7 +638,7 @@ def plot_variable_stars_cmd(
                               f"flagged VARIABLE ({n_var:,})")
         ax.set_xlabel(BP_RP)
         ax.set_ylabel(ABS_G)
-        ax.set_title(wrap(f"Gaia DR2 variables among {len(data):,} stars", 48),
+        ax.set_title(wrap(f"Gaia {gaia.release_label(data)} variables among {len(data):,} stars", 48),
                      loc="left")
         ax.legend(loc="upper right", markerscale=1.8)
         files = save(fig, _artifact(output_dir, "gaia_cmd_variables", ".png", f=input_file), save_pdf)
@@ -624,10 +661,12 @@ def plot_infrared_cmd(
     output_dir: Annotated[str, Field(min_length=1)],
     save_pdf: Annotated[bool, SAVE_PDF] = False,
 ) -> ArtifactResult:
-    """Draw the infrared HRD of Gaia DR2 stars via the 2MASS cross-match (Fig. 6).
+    """Draw the infrared HRD of Gaia stars via the 2MASS cross-match (Fig. 6).
 
     Use this tool on the CSV from apply_gaia_quality_filters. The sample carries
-    2MASS J and Ks from a server-side cross-match (NaN where unmatched). In
+    2MASS J and Ks from a server-side cross-match (NaN where unmatched; for
+    DR4 via the probably-matching DR3 source, since DR4 has no 2MASS
+    cross-match of its own). In
     the infrared the main sequence is less sensitive to metallicity and the
     M dwarfs bunch up; white dwarfs are largely too faint for 2MASS and
     drop out — a photometric completeness lesson in one panel.
@@ -678,7 +717,7 @@ def plot_gaia_sky_map(
     output_dir: Annotated[str, Field(min_length=1)],
     save_pdf: Annotated[bool, SAVE_PDF] = False,
 ) -> ArtifactResult:
-    """Map a Gaia DR2 star sample on the sky in galactic coordinates.
+    """Map a Gaia star sample on the sky in galactic coordinates.
 
     Use this tool on the CSV from apply_gaia_quality_filters. Within 100 pc the
     sky should be nearly isotropic — and almost is: the overdensity at
@@ -705,7 +744,7 @@ def plot_gaia_sky_map(
         ax.set_ylabel(r"Galactic latitude $b$ [deg]")
         ax.set_xticks(range(0, 361, 60))
         ax.set_yticks(range(-90, 91, 30))
-        ax.set_title(f"Gaia DR2 sample on the sky: {len(data):,} stars", loc="left")
+        ax.set_title(f"Gaia {gaia.release_label(data)} sample on the sky: {len(data):,} stars", loc="left")
         ax.annotate("Hyades", (180, -22), xytext=(140, -64), fontsize=11,
                     color="black", ha="center",
                     bbox=dict(boxstyle="round,pad=0.25", fc="white", ec="none",
@@ -734,7 +773,7 @@ def plot_hyades(
     output_dir: Annotated[str, Field(min_length=1)],
     save_pdf: Annotated[bool, SAVE_PDF] = False,
 ) -> ArtifactResult:
-    """Extract the Hyades cluster from the Gaia DR2 field and draw its HRD.
+    """Extract the Hyades cluster from the Gaia field and draw its HRD.
 
     Use this tool on the CSV from apply_gaia_quality_filters. The Hyades is the
     nearest open cluster (d = 47 pc) and its members share one proper
@@ -817,7 +856,7 @@ def plot_white_dwarfs(
     output_dir: Annotated[str, Field(min_length=1)],
     save_pdf: Annotated[bool, SAVE_PDF] = False,
 ) -> ArtifactResult:
-    """Zoom in on the Gaia DR2 white dwarf sequence (the paper's Fig. 13).
+    """Zoom in on the Gaia white dwarf sequence (the paper's Fig. 13).
 
     Use this tool on the CSV from apply_gaia_quality_filters. White dwarfs are
     selected as everything well below the main sequence
@@ -825,7 +864,7 @@ def plot_white_dwarfs(
     nearly extinction-free sample of degenerate remnants. At this precision
     the sequence splits into two parallel tracks — hydrogen- and
     helium-atmosphere white dwarfs (DA/DB), a bifurcation first seen
-    clearly in exactly this DR2 sample.
+    clearly in the DR2 version of this sample.
 
     Args:
         input_file: CSV from fetch_gaia_sample or apply_gaia_quality_filters.
@@ -837,6 +876,7 @@ def plot_white_dwarfs(
     wd = abs_g > 3.25 * data["bp_rp"] + 9.63
     dwarfs = data[wd]
     radius = sample_radius_pc(data["parallax"])
+    release = gaia.release_label(data)
 
     with style() as plt:
         fig, ax = plt.subplots(figsize=(5.8, 5.6), layout="constrained")
@@ -848,7 +888,7 @@ def plot_white_dwarfs(
         empty_note(ax, int(wd.sum()))
         ax.set_xlabel(BP_RP)
         ax.set_ylabel(ABS_G)
-        ax.set_title(wrap(f"Gaia DR2 white dwarfs, {_radius_text(radius)}: "
+        ax.set_title(wrap(f"Gaia {release} white dwarfs, {_radius_text(radius, release)}: "
                           f"{int(wd.sum()):,} stars", 48), loc="left")
         files = save(fig, _artifact(output_dir, "gaia_white_dwarfs", ".png", f=input_file), save_pdf)
     return ArtifactResult(
@@ -874,7 +914,7 @@ def plot_gaia_luminosity_function(
     output_dir: Annotated[str, Field(min_length=1)],
     save_pdf: Annotated[bool, SAVE_PDF] = False,
 ) -> ArtifactResult:
-    """Stellar luminosity function of a Gaia DR2 solar-neighbourhood sample.
+    """Stellar luminosity function of a Gaia solar-neighbourhood sample.
 
     How many stars of each luminosity? Use this tool on the CSV from
     apply_gaia_quality_filters. It histograms M_G for the full sample (radius
