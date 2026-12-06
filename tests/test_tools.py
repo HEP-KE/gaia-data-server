@@ -33,16 +33,18 @@ def _one(directory, base):
     return matches[0]
 
 
-def make_sample():
-    """One good star, then one row failing exactly one filter each."""
+def make_sample(release=2):
+    """One good star, then one row failing exactly one filter each (the
+    astrometry row fails the DR2 unit-weight-error cut, or RUWE for DR4)."""
     good = dict(
         source_id=1, l=180.0, b=-22.0, parallax=50.0, parallax_over_error=100.0,
         phot_g_mean_mag=10.0, bp_rp=1.0, phot_bp_rp_excess_factor=1.1,
         phot_g_mean_flux_over_error=100.0, phot_bp_mean_flux_over_error=50.0,
         phot_rp_mean_flux_over_error=50.0, visibility_periods_used=12,
         astrometric_chi2_al=50.0, astrometric_n_good_obs_al=100,
+        ruwe=1.0 if release == 4 else np.nan,
         pmra=100.0, pmdec=50.0, radial_velocity=np.nan,
-        variable=0.0, j_m=8.5, ks_m=8.0,
+        variable=0.0, j_m=8.5, ks_m=8.0, gaia_dr=float(release),
     )
     rows = [good]
     rows.append({**good, "source_id": 2, "phot_g_mean_flux_over_error": 10.0,
@@ -50,7 +52,8 @@ def make_sample():
     rows.append({**good, "source_id": 3, "phot_bp_mean_flux_over_error": 5.0,
                  "j_m": np.nan, "ks_m": np.nan})
     rows.append({**good, "source_id": 4, "phot_bp_rp_excess_factor": 2.0})
-    rows.append({**good, "source_id": 5, "visibility_periods_used": 5})
+    rows.append({**good, "source_id": 5,
+                 **({"ruwe": 2.0} if release == 4 else {"visibility_periods_used": 5})})
     data = np.zeros(len(rows), dtype=[(name, "f8") for name in gaia.COLUMNS])
     for i, row in enumerate(rows):
         for name in gaia.COLUMNS:
@@ -65,15 +68,27 @@ def sample_csv(tmp_path):
     return str(path)
 
 
-def test_adql_has_no_top_truncation():
-    adql = gaia.build_adql(10.0, 10.0)
+@pytest.mark.parametrize("release", ["dr4", "dr2"])
+def test_adql_has_no_top_truncation(release):
+    adql = gaia.build_adql(10.0, 10.0, release)
     assert "TOP" not in adql.upper()
     assert "g.parallax >= 10" in adql
     assert "LEFT OUTER JOIN" in adql          # server-side 2MASS cross-match
     assert "phot_variable_flag" in adql       # becomes the "variable" column
+    assert f"gaia{release}.gaia_source" in adql
     for column in gaia.COLUMNS:
-        if column != "variable":
-            assert column in adql
+        if column in ("variable", "gaia_dr") or (release == "dr2" and column == "ruwe"):
+            continue
+        assert column in adql
+
+
+def test_dr4_adql_bridges_2mass_and_computes_excess():
+    adql = gaia.build_adql(10.0, 10.0)        # DR4 is the default
+    assert "gaiadr4.gaia_source" in adql
+    assert "gaiadr4.dr3_neighbourhood" in adql and "probable_match" in adql
+    assert "gaiadr3.tmass_psc_xsc_best_neighbour" in adql
+    assert "/ g.phot_g_mean_flux AS phot_bp_rp_excess_factor" in adql
+    assert "g.ruwe" in adql
 
 
 def test_each_filter_removes_its_bad_row(sample_csv, tmp_path):
@@ -231,7 +246,7 @@ def test_bundled_fallback_rejects_looser_cuts():
 def test_fetch_bundled_roundtrip(tmp_path):
     if not gaia.BUNDLED_FILE.exists():
         pytest.skip("bundled snapshot not present")
-    result = fetch_gaia_sample(str(tmp_path), source="bundled")
+    result = fetch_gaia_sample(str(tmp_path), source="bundled", data_release="dr2")
     assert result.metadata["source"] == "bundled"
     assert result.metadata["n_rows"] > 200_000
 
@@ -244,7 +259,7 @@ def test_fetch_accepts_nearby_samples(tmp_path):
     if not gaia.BUNDLED_FILE.exists():
         pytest.skip("bundled snapshot not present")
     result = fetch_gaia_sample(str(tmp_path), min_parallax_mas=200,
-                               source="bundled")
+                               source="bundled", data_release="dr2")
     data = gaia.load_sample_csv(result.files[0])
     assert result.metadata["n_rows"] > 0 and np.all(data["parallax"] >= 200)
     assert "bundled snapshot" in result.message
@@ -254,13 +269,13 @@ def test_quality_message_is_sample_aware(sample_csv, tmp_path):
     result = apply_gaia_quality_filters(sample_csv, str(tmp_path))
     assert result.metadata["sample_radius_pc"] == 20.0
     assert "published_count_fig5c" not in result.metadata
-    assert "applies only to the default 100 pc sample" in result.message
+    assert "applies only to the DR2 100 pc sample" in result.message
 
 
 def test_cmd_table_carries_parallax(sample_csv, tmp_path):
     result = compute_gaia_absolute_magnitudes(sample_csv, str(tmp_path))
     cmd = np.genfromtxt(result.files[0], delimiter=",", names=True)
-    assert set(cmd.dtype.names) == {"bp_rp", "abs_g_mag", "parallax"}
+    assert set(cmd.dtype.names) == {"bp_rp", "abs_g_mag", "parallax", "gaia_dr"}
 
 
 def test_empty_selection_does_not_crash(sample_csv, tmp_path):
@@ -279,7 +294,7 @@ def test_published_sample_reproduced(tmp_path):
     """The bundled 100 pc sample still reproduces Babusiaux+18 Fig. 5c."""
     if not gaia.BUNDLED_FILE.exists():
         pytest.skip("bundled snapshot not present")
-    raw = fetch_gaia_sample(str(tmp_path), source="bundled")
+    raw = fetch_gaia_sample(str(tmp_path), source="bundled", data_release="dr2")
     clean = apply_gaia_quality_filters(raw.files[0], str(tmp_path))
     assert clean.metadata["n_output"] == gaia.PUBLISHED_100PC_COUNT
     assert clean.metadata["published_count_fig5c"] == gaia.PUBLISHED_100PC_COUNT
@@ -324,7 +339,7 @@ def test_luminosity_function_bundled_headline(tmp_path):
     """93% of the 100 pc stars are fainter than the Sun; every star is binned."""
     if not gaia.BUNDLED_FILE.exists():
         pytest.skip("bundled snapshot not present")
-    raw = fetch_gaia_sample(str(tmp_path), source="bundled")
+    raw = fetch_gaia_sample(str(tmp_path), source="bundled", data_release="dr2")
     clean = apply_gaia_quality_filters(raw.files[0], str(tmp_path))
     lf = plot_gaia_luminosity_function(clean.files[0], str(tmp_path))
     assert lf.metadata["fraction_fainter_than_sun"] == pytest.approx(0.927, abs=0.002)
@@ -358,13 +373,14 @@ def test_kernel_imports_as_top_level_module(monkeypatch):
         monkeypatch.delitem(sys.modules, mod, raising=False)
     mod = importlib.import_module("kernels")
     assert mod.gaia.__name__ == "gaia"
-    assert "gaiadr2.gaia_source" in mod.gaia.build_adql(10.0, 10.0)
+    assert "gaiadr4.gaia_source" in mod.gaia.build_adql(10.0, 10.0)
+    assert "gaiadr2.gaia_source" in mod.gaia.build_adql(10.0, 10.0, "dr2")
 
 
 def test_kernel_writes_csv_in_cwd(monkeypatch, tmp_path):
     """Kernel contract offline: archive query stubbed with a small table."""
     from tools import kernels
-    monkeypatch.setattr(gaia, "query_archive", lambda plx, snr: make_sample())
+    monkeypatch.setattr(gaia, "query_archive", lambda plx, snr, release="dr4": make_sample(4))
     monkeypatch.chdir(tmp_path)
     out = kernels.fetch_gaia_sample(min_parallax_mas=20.0, min_parallax_snr=10.0)
     assert out["n_rows"] == 5 and out["file"] == "gaia_sample.csv"
@@ -385,7 +401,7 @@ def test_fetch_routes_through_run_kernel_when_remote(monkeypatch, tmp_path):
         calls.update(function=function, args=args, pip_deps=pip_deps, duration=duration)
         job = tmp_path / "job"
         job.mkdir()
-        monkeypatch.setattr(gaia, "query_archive", lambda plx, snr: make_sample())
+        monkeypatch.setattr(gaia, "query_archive", lambda plx, snr, release="dr4": make_sample(4))
         monkeypatch.chdir(job)
         res = kernels.fetch_gaia_sample(**args)
         return {"status": "success", "result": res, "host": "nid0001",
@@ -396,17 +412,135 @@ def test_fetch_routes_through_run_kernel_when_remote(monkeypatch, tmp_path):
     result = fetch_gaia_sample(str(tmp_path / "out"), min_parallax_mas=20.0, source="archive")
     assert calls["function"] == "kernels.fetch_gaia_sample"
     assert calls["pip_deps"] == ["numpy", "astroquery"] and calls["duration"] == 1800
+    assert calls["args"]["data_release"] == "dr4"
+    assert "Gaia DR4" in result.message
     assert result.metadata["computed_on"] == "nid0001" and result.metadata["n_rows"] == 5
     assert Path(result.files[0]).parent == (tmp_path / "out").resolve()
 
 
+# ---------- Gaia DR4 (Dec 2026) ----------
+
+@pytest.fixture
+def dr4_csv(tmp_path):
+    path = tmp_path / "gaia_sample_dr4.csv"
+    gaia.write_sample_csv(make_sample(4), path)
+    return str(path)
+
+
+def test_dr4_filters_use_ruwe(dr4_csv, tmp_path):
+    result = apply_gaia_quality_filters(dr4_csv, str(tmp_path))
+    assert result.metadata["data_release"] == "dr4"
+    assert result.metadata["n_output"] == 1
+    removed = result.metadata["removed_by_each_filter_alone"]
+    assert "ruwe" in removed and "astrometry" not in removed
+    assert all(count == 1 for count in removed.values()), removed
+    assert "DR2 calibration" in result.metadata["justifications"]["excess_factor"]
+    assert "Gaia DR4" in result.message
+
+
+def test_dr4_labels_flow_through_the_cmd_table(dr4_csv, tmp_path):
+    cmd = compute_gaia_absolute_magnitudes(dr4_csv, str(tmp_path))
+    plot = plot_gaia_cmd(cmd.files[0], str(tmp_path))
+    assert plot.metadata["data_release"] == "dr4"
+    assert "Gaia DR4" in plot.message
+
+
+def test_old_csv_without_release_column_reads_as_dr2(tmp_path):
+    data = make_sample()
+    keep = [n for n in data.dtype.names if n not in ("ruwe", "gaia_dr")]
+    path = tmp_path / "old.csv"
+    gaia.write_sample_csv(data[keep], path)
+    result = apply_gaia_quality_filters(str(path), str(tmp_path))
+    assert result.metadata["data_release"] == "dr2"
+    assert "astrometry" in result.metadata["removed_by_each_filter_alone"]
+
+
+def test_bundled_snapshot_is_dr2_only(tmp_path):
+    with pytest.raises(ValueError, match="Gaia DR2"):
+        fetch_gaia_sample(str(tmp_path), source="bundled")      # default dr4
+    with pytest.raises(ValueError, match="no offline DR4"):
+        gaia.load_bundled(10.0, 10.0, release="dr4")
+
+
+def test_dr4_auto_does_not_fall_back_to_dr2(monkeypatch, tmp_path):
+    """An archive failure on a DR4 request must surface, not become DR2."""
+    def down(plx, snr, release="dr4"):
+        raise RuntimeError("archive down")
+    monkeypatch.setattr(gaia, "query_archive", down)
+    with pytest.raises(RuntimeError, match="archive down"):
+        fetch_gaia_sample(str(tmp_path), source="auto")
+
+
+def test_dr2_auto_still_falls_back(monkeypatch, tmp_path):
+    if not gaia.BUNDLED_FILE.exists():
+        pytest.skip("bundled snapshot not present")
+
+    def down(plx, snr, release="dr4"):
+        raise RuntimeError("archive down")
+    monkeypatch.setattr(gaia, "query_archive", down)
+    result = fetch_gaia_sample(str(tmp_path), min_parallax_mas=100, source="auto",
+                               data_release="dr2")
+    assert result.metadata["source"] == "bundled"
+    data = gaia.load_sample_csv(result.files[0])
+    assert np.all(data["gaia_dr"] == 2) and np.all(np.isnan(data["ruwe"]))
+
+
+def _archive_table(**columns):
+    from astropy.table import MaskedColumn, Table
+    return Table({k: MaskedColumn(v, mask=np.isnan(v) if v.dtype.kind == "f" else None)
+                  for k, v in columns.items()})
+
+
+def test_table_to_array_dedupes_and_recodes_flags():
+    n = 3
+    cols = {name: np.full(n, 1.0) for name in gaia.COLUMNS
+            if name not in ("variable", "gaia_dr", "j_m", "ks_m", "source_id")}
+    table = _archive_table(
+        source_id=np.array([4058733889890276099, 4058733889890276099, 7], dtype=np.int64),
+        j_m=np.array([np.nan, 8.5, 9.0]), ks_m=np.array([np.nan, 8.0, 8.7]),
+        phot_variable_flag=np.array(["VARIABLE", "VARIABLE", "POSSIBLE"]),
+        **cols,
+    )
+    out = gaia.table_to_array(table, "dr4")
+    assert len(out) == 2                       # duplicate DR4 source collapsed
+    assert out["j_m"][0] == 8.5                # ...keeping the 2MASS-matched row
+    assert list(out["variable"]) == [1.0, 0.0]  # POSSIBLE is not VARIABLE
+    assert np.all(out["gaia_dr"] == 4)
+
+
+def test_anonymous_truncated_result_is_refused(monkeypatch):
+    import sys
+    import types
+
+    rows = gaia.ANONYMOUS_ROW_LIMIT
+    cols = {name: np.ones(rows) for name in gaia.COLUMNS
+            if name not in ("variable", "gaia_dr", "source_id")}
+    table = _archive_table(source_id=np.arange(rows, dtype=np.int64),
+                           phot_variable_flag=np.full(rows, "NOT_AVAILABLE"), **cols)
+
+    class FakeGaia:
+        @staticmethod
+        def launch_job_async(query):
+            return types.SimpleNamespace(get_results=lambda: table)
+
+    for var in ("GAIA_ARCHIVE_USER", "GAIA_CREDENTIALS_FILE"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setitem(sys.modules, "astroquery.gaia", types.SimpleNamespace(Gaia=FakeGaia))
+    with pytest.raises(RuntimeError, match="truncated"):
+        gaia.query_archive(10.0, 10.0)
+
+
 @pytest.mark.network
 @pytest.mark.slow
-def test_kernel_live_archive_tiny_sphere(tmp_path, monkeypatch):
-    """Live ESA archive: the 5 pc sphere (parallax >= 200 mas) is a small query."""
+@pytest.mark.parametrize("release", ["dr2", "dr4"])
+def test_kernel_live_archive_tiny_sphere(tmp_path, monkeypatch, release):
+    """Live ESA archive: the 5 pc sphere (parallax >= 200 mas). DR4 needs
+    GAIA_ARCHIVE_USER / its password set: anonymous DR4 jobs are aborted."""
     from tools import kernels
     monkeypatch.chdir(tmp_path)
-    out = kernels.fetch_gaia_sample(min_parallax_mas=200.0, min_parallax_snr=10.0)
-    assert out["n_rows"] > 100   # bundled snapshot: 792 rows (many spurious DR2 parallaxes)
+    out = kernels.fetch_gaia_sample(min_parallax_mas=200.0, min_parallax_snr=10.0,
+                                    data_release=release)
+    assert out["n_rows"] > 100   # bundled DR2 snapshot: 792 rows (many spurious parallaxes)
     data = gaia.load_sample_csv(str(tmp_path / out["file"]))
     assert np.all(data["parallax"] >= 200.0)
+    assert np.all(data["gaia_dr"] == int(release[-1]))

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "gaia-data-server"
 version = "0.1.0"
-description = "MCP server for the Gaia DR2 solar neighbourhood: archive query (or bundled 100 pc snapshot), Babusiaux+18 quality cuts, HR diagrams, kinematics, Hyades, white dwarfs and the stellar luminosity function."
+description = "MCP server for the Gaia DR4 / DR2 solar neighbourhood: archive query (or bundled DR2 100 pc snapshot), Babusiaux+18 quality cuts, HR diagrams, kinematics, Hyades, white dwarfs and the stellar luminosity function."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [

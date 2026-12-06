@@ -3,7 +3,7 @@ name: gaia-tour
 description: Five-minute all-local tour of the Gaia server - datasets, the bundled 100 pc sample, the Babusiaux+18 quality cuts (212,728 stars), the HR diagram, distance shells, kinematics, variables, infrared, sky map, Hyades, white dwarfs and the luminosity function
 ---
 
-# Gaia DR2 tour (all local, ~30 s of compute)
+# Gaia tour (bundled DR2 sample, all local, ~30 s of compute)
 
 Goal: call every tool once on the published 100 pc sample so a new user sees
 each capability and its headline number. Everything runs offline from the
@@ -14,11 +14,14 @@ bundled snapshot. Use one `output_dir`, e.g. `output/gaia-tour`.
 column conventions, access (bundled vs live archive), citation.
 
 ## 2. Fetch
-`fetch_gaia_sample(output_dir, source="bundled")` -> 439,019 sources with
+`fetch_gaia_sample(output_dir, source="bundled", data_release="dr2")` -> 439,019 sources with
 parallax >= 10 mas (d < 100 pc) and parallax_over_error > 10, CSV with Gaia
 archive column names + `variable`, `j_m`, `ks_m`. (`source="auto"` tries the
 live ESA archive first: ~13 min, heavy; `"bundled"` takes ~5 s.)
 `metadata["adql"]` is the exact query - show it when explaining the sample.
+The server's default release is Gaia DR4 (`data_release="dr4"`, live archive
+only, needs a Gaia archive account on the server); the tour uses the bundled
+DR2 snapshot so every number below is reproducible offline.
 
 ## 3. Quality cuts
 `apply_gaia_quality_filters(input_file=<sample csv>, output_dir)` with the
