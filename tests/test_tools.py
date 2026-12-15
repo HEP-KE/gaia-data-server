@@ -4,6 +4,7 @@ A small synthetic sample stands in for the Gaia archive: one clean star plus
 one row that violates each quality filter, so every cut is exercised.
 """
 
+import os
 from pathlib import Path
 
 import numpy as np
@@ -532,6 +533,8 @@ def test_anonymous_truncated_result_is_refused(monkeypatch):
 
 @pytest.mark.network
 @pytest.mark.slow
+@pytest.mark.skipif(not (os.environ.get("GAIA_ARCHIVE_USER") or os.environ.get("GAIA_CREDENTIALS_FILE")),
+                    reason="needs a Gaia archive login: anonymous full-table jobs are aborted")
 @pytest.mark.parametrize("release", ["dr2", "dr4"])
 def test_kernel_live_archive_tiny_sphere(tmp_path, monkeypatch, release):
     """Live ESA archive: the 5 pc sphere (parallax >= 200 mas). DR4 needs
